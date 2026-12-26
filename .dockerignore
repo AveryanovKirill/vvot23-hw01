@@ -1,0 +1,5 @@
+**
+!pyproject.toml
+!photoarchive/
+!photoarchive/*.py
+photoarchive/__pycache__/
