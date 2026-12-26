@@ -1,0 +1,6 @@
+folder_id   = "ID_КАТАЛОГА"
+domain      = "vvot01.itiscl.ru"
+bucket_name = "photos.vvot01.itiscl.ru"
+cert_id     = "ID_СЕРТИФИКАТА"
+dns_zone_id = "photos.vvot01.itiscl.ru"
+# zone_id   = "ID_ЗОНЫ_ЕСЛИ_ИМЯ_ЗОНЫ_НЕ_vvot01"
