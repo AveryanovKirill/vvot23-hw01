@@ -4,7 +4,7 @@ import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from urllib.parse import quote
 
 import boto3
@@ -12,6 +12,7 @@ from moto import mock_aws
 
 from photoarchive.archive import Archive, prefix
 from photoarchive.cli import main
+from photoarchive.site import ALL_USERS, enable_public_read
 
 BUCKET = "photos.example.org"
 
@@ -134,24 +135,78 @@ class Commands(unittest.TestCase):
         self.assertEqual(website["IndexDocument"]["Suffix"], "index.html")
         self.assertEqual(website["ErrorDocument"]["Key"], "error.html")
 
-    def test_publish_permissions(self):
-        def public_read(key):
-            acl = self.s3.get_object_acl(Bucket=BUCKET, Key=key)
-            return any(g["Permission"] == "READ" and
-                       g["Grantee"].get("URI", "").endswith("/AllUsers")
-                       for g in acl["Grants"])
-
+    def test_bucket_read_without_changing_object_acls(self):
         self.put("Moon")
-        self.s3.put_object(Bucket=BUCKET, Key="other.txt", Body=b"private")
-        with patch.object(self.s3, "put_bucket_policy") as policy:
+        original = self.s3.get_bucket_acl(Bucket=BUCKET)["Grants"]
+        with patch.object(self.s3, "put_bucket_policy") as policy, \
+                patch.object(self.s3, "put_object_acl") as per_object:
             self.cli("mksite")
             self.cli("mksite")
             policy.assert_not_called()
-        for key in ["index.html", "error.html", "album1.html", prefix("Moon") + "a.jpg"]:
-            self.assertTrue(public_read(key), key)
-        for key in ["other.txt", prefix("Moon") + ".album"]:
-            self.assertFalse(public_read(key), key)
+            per_object.assert_not_called()
+        grants = self.s3.get_bucket_acl(Bucket=BUCKET)["Grants"]
+        for grant in original:
+            self.assertIn(grant, grants)
+        public = [g["Permission"] for g in grants if g["Grantee"].get("URI") == ALL_USERS]
+        self.assertEqual(public, ["READ"])
         self.assertEqual(self.cli("list"), "Moon\n")
+
+    def test_empty_bucket_acl(self):
+        client = Mock()
+        client.get_bucket_acl.return_value = {"Grants": []}
+        enable_public_read(client, BUCKET)
+        client.put_bucket_acl.assert_called_once_with(Bucket=BUCKET, ACL="public-read")
+
+    def test_existing_read_grant_is_not_duplicated(self):
+        client = Mock()
+        client.get_bucket_acl.return_value = {"Grants": [
+            {"Grantee": {"Type": "Group", "URI": ALL_USERS}, "Permission": "READ"}
+        ]}
+        enable_public_read(client, BUCKET)
+        client.put_bucket_acl.assert_not_called()
+
+    def test_no_public_write(self):
+        acl = {"Grants": [
+            {"Grantee": {"Type": "Group", "URI": ALL_USERS}, "Permission": "WRITE"}
+        ]}
+        with patch.object(self.s3, "get_bucket_acl", return_value=acl):
+            self.assertIn("публичные права", self.cli("mksite", error=True))
+
+    def test_utf8_case_and_suffixes(self):
+        for name in ("Я.jpg", "B.JPG", "b.jpg", "a.JpEg", "A.jpg"):
+            self.put("Test", name)
+        self.assertEqual(self.cli("list", "--album", "Test").splitlines(),
+                         ["A.jpg", "B.JPG", "a.JpEg", "b.jpg", "Я.jpg"])
+        self.cli("delete", "--album", "Test", "--photo", "A.jpg")
+        self.assertIn("a.JpEg", self.cli("list", "--album", "Test"))
+
+    def test_objects_starting_with_hyphens(self):
+        self.put("--Море", "--фото.JPG")
+        self.assertEqual(self.cli("list", "--album", "--Море"), "--фото.JPG\n")
+        self.cli("delete", "--album", "--Море", "--photo", "--фото.JPG")
+        self.assertEqual(self.cli("list"), "--Море\n")
+
+    def test_renumber_and_keep_unrelated_page(self):
+        self.s3.put_object(Bucket=BUCKET, Key="album-cover.html", Body=b"cover")
+        for name in ("Я", "z", "A"):
+            self.put(name)
+        self.cli("mksite")
+        self.assertIn('href="album3.html">Я</a>', self.read("index.html"))
+        self.cli("delete", "--album", "z")
+        self.cli("mksite")
+        self.assertIn('href="album2.html">Я</a>', self.read("index.html"))
+        self.assertIn('Фотоальбом "Я"', self.read("album2.html"))
+        self.assertNotIn("album3.html", list(Archive(self.s3, BUCKET).keys("")))
+        self.assertEqual(self.read("album-cover.html"), "cover")
+
+    def test_failed_download_keeps_original(self):
+        self.put("A")
+        target = self.root / "a.jpg"
+        target.write_bytes(b"old")
+        with patch.object(self.s3, "download_file", side_effect=OSError("interrupted")):
+            self.cli("download", "--album", "A", "--path", str(self.root), error=True)
+        self.assertEqual(target.read_bytes(), b"old")
+        self.assertEqual(list(self.root.iterdir()), [target])
 
     def test_errors(self):
         self.put("B")

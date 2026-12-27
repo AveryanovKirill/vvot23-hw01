@@ -15,4 +15,16 @@ terraform.d/
 *.log
 *.pem
 *.key
+demo/
+photos/
+copy/
+*.tfplan.*
+*.tfstate.*
+*.tfvars.json.*
+*.tfvars.bak
+*.tfvars~
+*.auto.tfvars.*
+*.tfbackend
+*.pfx
+*.p12
 .DS_Store

@@ -24,7 +24,7 @@ def parse(args):
     command = args[0]
     options = {}
     for key, value in zip(args[1::2], args[2::2]):
-        if key not in OPTIONS[command] or key in options or not value or value.startswith("--"):
+        if key not in OPTIONS[command] or key in options or not value:
             raise invalid
         if key != "--path" and "/" in value:
             raise invalid

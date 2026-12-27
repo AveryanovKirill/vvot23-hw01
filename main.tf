@@ -25,7 +25,8 @@ locals {
 data "yandex_dns_zone" "existing" {
   folder_id   = var.folder_id
   dns_zone_id = local.zone_id
-  name        = local.zone_id == null ? split(".", local.domain)[0] : null
+  # Без явного ID ищем зону по схеме vvot01.itiscl.ru → ru-itiscl-vvot01.
+  name = local.zone_id == null ? join("-", reverse(split(".", local.domain))) : null
 
   lifecycle {
     postcondition {

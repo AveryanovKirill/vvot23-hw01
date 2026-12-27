@@ -2,8 +2,9 @@ import re
 from html import escape
 from urllib.parse import quote
 
-from .archive import prefix
+from .archive import ArchiveError, prefix
 
+ALL_USERS = "http://acs.amazonaws.com/groups/global/AllUsers"
 GALLERIA = "https://cdnjs.cloudflare.com/ajax/libs/galleria/1.6.1"
 LIBRARIES = f"""<link rel="stylesheet" type="text/css" href="{GALLERIA}/themes/classic/galleria.classic.min.css" />
 <style>.galleria {{ width: 960px; height: 540px; background: #000 }}</style>
@@ -51,10 +52,29 @@ def album_page(album, photos):
     return page(title, title, body, LIBRARIES)
 
 
+def enable_public_read(s3, bucket):
+    """Добавить группе AllUsers только READ, сохранив существующие разрешения."""
+    acl = s3.get_bucket_acl(Bucket=bucket)
+    grants = acl.get("Grants", [])
+    public = [g["Permission"] for g in grants if g["Grantee"].get("URI") == ALL_USERS]
+    if any(permission != "READ" for permission in public):
+        raise ArchiveError("Проверьте избыточные публичные права бакета")
+    if public:
+        return
+    if not grants:
+        s3.put_bucket_acl(Bucket=bucket, ACL="public-read")
+        return
+    policy = {"Grants": grants + [
+        {"Grantee": {"Type": "Group", "URI": ALL_USERS}, "Permission": "READ"}
+    ]}
+    if acl.get("Owner"):
+        policy["Owner"] = acl["Owner"]
+    s3.put_bucket_acl(Bucket=bucket, AccessControlPolicy=policy)
+
+
 def publish(archive):
     def save(key, html):
         archive.s3.put_object(Bucket=archive.bucket, Key=key, Body=html.encode(),
-                              ACL="public-read",
                               ContentType="text/html; charset=utf-8", CacheControl="no-cache")
 
     archive.s3.put_bucket_website(Bucket=archive.bucket, WebsiteConfiguration={
@@ -64,10 +84,6 @@ def publish(archive):
     albums = archive.albums()
     for number, name in enumerate(albums, 1):
         photos = archive.photos(name)
-        # Публикуем только фотографии и HTML. Права самого бакета остаются прежними.
-        for photo in photos:
-            archive.s3.put_object_acl(Bucket=archive.bucket, Key=prefix(name) + photo,
-                                      ACL="public-read")
         save(f"album{number}.html", album_page(name, photos))
     save("error.html", page("Фотоархив", "Ошибка",
          '<p>Ошибка при доступе к фотоархиву. Вернитесь на '
@@ -78,3 +94,4 @@ def publish(archive):
         match = re.fullmatch(r"album([1-9][0-9]*)\.html", key)
         if match and int(match[1]) > len(albums):
             archive.s3.delete_object(Bucket=archive.bucket, Key=key)
+    enable_public_read(archive.s3, archive.bucket)

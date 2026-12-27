@@ -26,7 +26,7 @@ variable "dns_zone_id" {
 variable "zone_id" {
   type        = string
   default     = null
-  description = "Явный ID зоны, когда dns_zone_id содержит адрес сайта, а имя зоны отличается от первой метки домена"
+  description = "ID существующей зоны, если dns_zone_id содержит адрес сайта и имя ресурса отличается от ru-itiscl-vvotNN"
 }
 
 variable "force_destroy" {
