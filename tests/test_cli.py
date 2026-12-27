@@ -1,5 +1,4 @@
 import io
-import json
 import os
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
@@ -131,12 +130,28 @@ class Commands(unittest.TestCase):
     def test_config(self):
         self.cli("mksite")
         self.cli("mksite")
-        policy = json.loads(self.s3.get_bucket_policy(Bucket=BUCKET)["Policy"])
-        self.assertEqual(len(policy["Statement"]), 1)
-        self.assertEqual(policy["Statement"][0]["Action"], "s3:GetObject")
         website = self.s3.get_bucket_website(Bucket=BUCKET)
         self.assertEqual(website["IndexDocument"]["Suffix"], "index.html")
         self.assertEqual(website["ErrorDocument"]["Key"], "error.html")
+
+    def test_publish_permissions(self):
+        def public_read(key):
+            acl = self.s3.get_object_acl(Bucket=BUCKET, Key=key)
+            return any(g["Permission"] == "READ" and
+                       g["Grantee"].get("URI", "").endswith("/AllUsers")
+                       for g in acl["Grants"])
+
+        self.put("Moon")
+        self.s3.put_object(Bucket=BUCKET, Key="other.txt", Body=b"private")
+        with patch.object(self.s3, "put_bucket_policy") as policy:
+            self.cli("mksite")
+            self.cli("mksite")
+            policy.assert_not_called()
+        for key in ["index.html", "error.html", "album1.html", prefix("Moon") + "a.jpg"]:
+            self.assertTrue(public_read(key), key)
+        for key in ["other.txt", prefix("Moon") + ".album"]:
+            self.assertFalse(public_read(key), key)
+        self.assertEqual(self.cli("list"), "Moon\n")
 
     def test_errors(self):
         self.put("B")

@@ -1,9 +1,6 @@
-import json
 import re
 from html import escape
 from urllib.parse import quote
-
-from botocore.exceptions import ClientError
 
 from .archive import prefix
 
@@ -54,38 +51,24 @@ def album_page(album, photos):
     return page(title, title, body, LIBRARIES)
 
 
-def configure(s3, bucket):
-    try:
-        policy = json.loads(s3.get_bucket_policy(Bucket=bucket)["Policy"])
-    except ClientError as error:
-        if error.response["Error"]["Code"] != "NoSuchBucketPolicy":
-            raise
-        policy = {"Version": "2012-10-17", "Statement": []}
-    statements = policy["Statement"]
-    if isinstance(statements, dict):
-        statements = [statements]
-    sid = "CloudphotoPublicRead"
-    policy["Statement"] = [s for s in statements if s.get("Sid") != sid]
-    policy["Statement"].append({
-        "Sid": sid, "Effect": "Allow", "Principal": "*",
-        "Action": "s3:GetObject", "Resource": f"arn:aws:s3:::{bucket}/*",
-    })
-    s3.put_bucket_policy(Bucket=bucket, Policy=json.dumps(policy))
-    s3.put_bucket_website(Bucket=bucket, WebsiteConfiguration={
-        "IndexDocument": {"Suffix": "index.html"},
-        "ErrorDocument": {"Key": "error.html"},
-    })
-
-
 def publish(archive):
     def save(key, html):
         archive.s3.put_object(Bucket=archive.bucket, Key=key, Body=html.encode(),
+                              ACL="public-read",
                               ContentType="text/html; charset=utf-8", CacheControl="no-cache")
 
-    configure(archive.s3, archive.bucket)
+    archive.s3.put_bucket_website(Bucket=archive.bucket, WebsiteConfiguration={
+        "IndexDocument": {"Suffix": "index.html"},
+        "ErrorDocument": {"Key": "error.html"},
+    })
     albums = archive.albums()
     for number, name in enumerate(albums, 1):
-        save(f"album{number}.html", album_page(name, archive.photos(name)))
+        photos = archive.photos(name)
+        # Публикуем только фотографии и HTML. Права самого бакета остаются прежними.
+        for photo in photos:
+            archive.s3.put_object_acl(Bucket=archive.bucket, Key=prefix(name) + photo,
+                                      ACL="public-read")
+        save(f"album{number}.html", album_page(name, photos))
     save("error.html", page("Фотоархив", "Ошибка",
          '<p>Ошибка при доступе к фотоархиву. Вернитесь на '
          '<a href="index.html">главную страницу</a> фотоархива.</p>'))
